@@ -45,6 +45,15 @@ The key lives at these fixed paths, outside this repository:
 
 ## Step 1: clone
 
+The repository is private, so sign in to GitHub first:
+
+```bash
+gh auth login
+gh auth setup-git
+```
+
+Then clone it on each machine:
+
 ```bash
 git clone https://github.com/amatarieh/freebuff-ssh-bridge.git
 cd freebuff-ssh-bridge
