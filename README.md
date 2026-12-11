@@ -90,8 +90,10 @@ What it changes:
 
 1. Installs the OpenSSH Server capability.
 2. Sets the `sshd` service to Automatic and starts it.
-3. Adds one firewall rule: the SSH port, inbound, **local subnet only**. It also
-   turns off the installer's own rule, which is open to every address.
+3. Adds one firewall rule: the SSH port, inbound, **local subnet only**. If the
+   installer's own rule (`OpenSSH-Server-In-TCP`) is open to every address, the
+   script turns that rule off. A rule that is already limited to a private range
+   is left alone, so an existing private network keeps working.
 4. Writes the public key into `%ProgramData%\ssh\administrators_authorized_keys`
    when the account is an administrator, with an ACL for Administrators and
    SYSTEM only. For a standard account it uses `%USERPROFILE%\.ssh\authorized_keys`.
@@ -151,9 +153,12 @@ From the repository folder:
 ./run-remote localhost "whoami"
 ./run-remote localhost "sudo -n id -u"      # prints 0 when it works
 
-# Windows (Git Bash): is the session elevated?
+# Windows (Git Bash): is the session elevated? The remote shell is PowerShell 5.1.
 ./run-remote localhost "whoami"
-./run-remote localhost "net session"        # no error means elevated
+./run-remote localhost "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)"
+# Prints True when the session is elevated.
+./run-remote localhost "New-Item -ItemType Directory C:\Windows\Temp\demo -Force"
+# Writing under C:\Windows only works in an elevated session.
 
 # From one machine to another
 ./run-remote workstation "hostname"
@@ -178,6 +183,34 @@ sudo ./setup-linux.sh --disable-password
 `run-remote` always uses the agent key, never the password, never another key,
 and gives up after 10 seconds if the host does not answer. Use
 `FREE_BUFF_CONNECT_TIMEOUT` to change that.
+
+On Windows, `run-remote` calls `C:\Windows\System32\OpenSSH\ssh.exe`. The ssh
+that ships with Git Bash refuses some valid account names, such as a name with
+`&` in it. Set `FREE_BUFF_SSH` if you want another client.
+
+## Unattended use
+
+After this setup, an agent runs commands over the bridge with the `run-remote`
+helper. No approval prompt appears for each command. The SSH session starts as
+your account with full administrator rights, so an administrator command runs
+straight away.
+
+The exact line a chat should use for a remote command on this machine:
+
+```bash
+./run-remote localhost "<command>"
+```
+
+Copy that line and put the command inside the quotes:
+
+```bash
+./run-remote localhost "Get-Service sshd"
+./run-remote localhost "New-Item -ItemType Directory C:\Temp\demo -Force"
+./run-remote workstation "sudo systemctl restart nginx"
+```
+
+On Windows the command runs in PowerShell 5.1, so use PowerShell syntax. `&&`
+and `||` do not work there. Use `;` or make two calls.
 
 ## Undo
 
@@ -227,6 +260,22 @@ Each change has one step. Run the ones you need.
   and remove `/etc/sudoers.d/freebuff-agent` when the work is done.
 - Turn it all off when you do not need it: run the undo steps above. A stopped
   `sshd` and no firewall rule is the safest state.
+
+## Notes from a real run
+
+This repository was set up and tested for real on Windows 10 (build 19041),
+OpenSSH Server 10.5, port 22, with an account name that contains `&`. The test
+found these faults, and they are fixed here:
+
+- The Git Bash `ssh` client refused the account name with `&` in it ("remote
+  username contains invalid characters"). `run-remote` now uses the Windows
+  `ssh.exe` on Windows.
+- `administrators_authorized_keys` had no final newline, so `Add-Content` glued
+  the new key onto the last line. The script now rewrites the file as clean
+  lines and drops repeated keys.
+- `Set-StrictMode` made the missing `DefaultShell` value throw. Fixed.
+- The firewall step printed a rule object and did not turn the wide-open rule
+  off. Fixed. It now checks the address scope first.
 
 ## Limits
 

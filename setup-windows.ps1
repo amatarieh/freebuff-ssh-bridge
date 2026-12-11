@@ -73,6 +73,75 @@ function Get-AccountHome {
     return $null
 }
 
+# The first two fields (type and base64) identify a key. The comment may differ.
+function Get-KeyId {
+    param([string]$Line)
+    $parts = $Line.Trim() -split '\s+', 3
+    if ($parts.Count -ge 2) { return "$($parts[0]) $($parts[1])" }
+    return $Line.Trim()
+}
+
+# Adds the key only when it is not there yet. Also repairs two old habits:
+# a file with no final newline (Add-Content would glue two keys into one line),
+# and a line that already holds two keys glued together.
+function Add-AuthorizedKey {
+    param([string]$Path, [string]$Key)
+
+    $raw = ''
+    if (Test-Path -LiteralPath $Path) { $raw = [System.IO.File]::ReadAllText($Path) }
+    $lines = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($l in ($raw -split "`r?`n")) {
+        if ($l -notmatch '^\s*$') { $lines.Add($l) }
+    }
+
+    $repaired = $false
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $t = $lines[$i].Trim()
+        if ($t -ne $Key -and $t.EndsWith($Key)) {
+            $head = $t.Substring(0, $t.Length - $Key.Length).Trim()
+            if ($head -ne '') {
+                $lines[$i] = $head
+                $lines.Insert($i + 1, $Key)
+                $repaired = $true
+                break
+            }
+        }
+    }
+
+    # Drop repeated key lines. Keep the first one. Comment lines are untouched.
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+    $unique = New-Object 'System.Collections.Generic.List[string]'
+    $deduped = $false
+    foreach ($l in $lines) {
+        if ($l -match '^(ssh-|ecdsa-|sk-)') {
+            if ($seen.Add((Get-KeyId -Line $l))) { $unique.Add($l) } else { $deduped = $true }
+        } else {
+            $unique.Add($l)
+        }
+    }
+    $lines = $unique
+
+    $want = Get-KeyId -Line $Key
+    $found = $false
+    foreach ($l in $lines) { if ((Get-KeyId -Line $l) -eq $want) { $found = $true } }
+
+    $added = $false
+    if (-not $found) {
+        $lines.Add($Key)
+        $added = $true
+    }
+
+    $new = ''
+    if ($lines.Count -gt 0) { $new = ($lines -join "`r`n") + "`r`n" }
+    if ($new -ne $raw) {
+        [System.IO.File]::WriteAllText($Path, $new, (New-Object System.Text.UTF8Encoding($false)))
+        if ($added) { return 'added' }
+        if ($repaired -or $deduped) { return 'repaired' }
+        return 'fixed'
+    }
+    return 'present'
+}
+
 # Write one global sshd_config line. Replaces an existing (or commented) line,
 # otherwise inserts before the first Match block, otherwise appends.
 function Set-SshdLine {
@@ -234,16 +303,10 @@ Step 'authorized keys'
 if ($IsAdminAccount) {
     $keyFile = $AdminKeysPath
     if (-not (Test-Path -LiteralPath $keyFile)) { New-Item -ItemType File -Path $keyFile -Force | Out-Null }
-    $existing = @()
-    if ((Get-Item -LiteralPath $keyFile).Length -gt 0) {
-        $existing = Get-Content -LiteralPath $keyFile
-    }
-    $hasKey = $false
-    foreach ($line in $existing) { if ($line.Trim() -eq $PublicKey) { $hasKey = $true } }
-    if (-not $hasKey) {
-        Add-Content -LiteralPath $keyFile -Value $PublicKey
-        Ok "key added to $keyFile"
-    } else { Ok 'key already present' }
+    $result = Add-AuthorizedKey -Path $keyFile -Key $PublicKey
+    if ($result -eq 'added') { Ok "key added to $keyFile" }
+    elseif ($result -eq 'present') { Ok 'key already present' }
+    else { Ok "key file repaired and deduplicated: $keyFile" }
 
     # Windows is strict: only Administrators and SYSTEM may read this file.
     $acl = Get-Acl -LiteralPath $keyFile
@@ -269,14 +332,10 @@ if ($IsAdminAccount) {
         Ok "created $sshDir"
     }
     if (-not (Test-Path -LiteralPath $keyFile)) { New-Item -ItemType File -Path $keyFile -Force | Out-Null }
-    $existing = @()
-    if ((Get-Item -LiteralPath $keyFile).Length -gt 0) { $existing = Get-Content -LiteralPath $keyFile }
-    $hasKey = $false
-    foreach ($line in $existing) { if ($line.Trim() -eq $PublicKey) { $hasKey = $true } }
-    if (-not $hasKey) {
-        Add-Content -LiteralPath $keyFile -Value $PublicKey
-        Ok "key added to $keyFile"
-    } else { Ok 'key already present' }
+    $result = Add-AuthorizedKey -Path $keyFile -Key $PublicKey
+    if ($result -eq 'added') { Ok "key added to $keyFile" }
+    elseif ($result -eq 'present') { Ok 'key already present' }
+    else { Ok "key file repaired: $keyFile" }
 }
 
 # ------------------------------------------------------------ 5. shell + fw --
@@ -287,7 +346,11 @@ if (-not (Test-Path -LiteralPath $shellValue)) {
 }
 $regPath = 'HKLM:\SOFTWARE\OpenSSH'
 if (-not (Test-Path $regPath)) { New-Item -Path $regPath -Force | Out-Null }
-$currentShell = (Get-ItemProperty -Path $regPath -Name DefaultShell -ErrorAction SilentlyContinue).DefaultShell
+$regValue = Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue
+$currentShell = $null
+if ($regValue -and $regValue.PSObject.Properties.Name -contains 'DefaultShell') {
+    $currentShell = $regValue.DefaultShell
+}
 if ($currentShell -ne $shellValue) {
     New-ItemProperty -Path $regPath -Name DefaultShell -Value $shellValue -PropertyType String -Force | Out-Null
     Ok "DefaultShell = $shellValue"
@@ -313,18 +376,24 @@ if ($needsCreate) {
         -RemoteAddress LocalSubnet -Profile Any -Enabled True | Out-Null
     Ok "rule created for TCP $Port from the local subnet only"
 }
-$defaultRule = Get-NetFirewallRule -Name $DefaultRule -ErrorAction SilentlyContinue
-if ($defaultRule -and $defaultRule.Enabled -eq 'True') {
-    # The installer adds a rule open to every address. Turn it off; ours is narrower.
-    Disable-NetFirewallRule -Name $DefaultRule
-    Ok "default rule '$DefaultRule' disabled (it was open to all addresses)"
+$foundDefaultRule = Get-NetFirewallRule -Name $DefaultRule -ErrorAction SilentlyContinue
+if ($foundDefaultRule -and "$($foundDefaultRule.Enabled)" -eq 'True') {
+    $defaultScope = @((Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $foundDefaultRule).RemoteAddress)
+    if ($defaultScope -contains 'Any') {
+        # The installer adds a rule open to every address. Turn it off; ours is narrower.
+        Disable-NetFirewallRule -Name $DefaultRule
+        Ok "default rule '$DefaultRule' was open to every address; disabled it"
+    } else {
+        Ok "default rule '$DefaultRule' is already limited to $($defaultScope -join ', '); left it alone"
+    }
 }
 
 # ------------------------------------------------------------------ summary --
 Write-Host ''
 Write-Host 'Done. Test it from the repository folder in Git Bash:'
-Write-Host "  ./run-remote localhost \"whoami\""
-Write-Host '  ./run-remote localhost "net session"    # no error means the session is elevated'
+Write-Host '  ./run-remote localhost "whoami"'
+Write-Host '  ./run-remote localhost "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)"'
+Write-Host '  (the second one prints True, which means the session is elevated)'
 Write-Host ''
 Write-Host "Undo steps are in README.md. Config backup: $BackupPath"
 if ($KeepPasswordAuthentication) {

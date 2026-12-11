@@ -93,7 +93,21 @@ esac
 mkdir -p "$(dirname "$KNOWN_HOSTS")"
 chmod 700 "$(dirname "$KNOWN_HOSTS")" 2>/dev/null || true
 
-exec ssh \
+# On Windows, the ssh that ships with Git Bash refuses some valid account names
+# (an '&' in the name is rejected as an invalid character). The Windows ssh.exe
+# accepts them, so use that one when it is there. Native ssh needs Windows paths.
+SSH_BIN="${FREE_BUFF_SSH:-ssh}"
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    if [ -z "${FREE_BUFF_SSH:-}" ] && [ -x /c/Windows/System32/OpenSSH/ssh.exe ]; then
+      SSH_BIN=/c/Windows/System32/OpenSSH/ssh.exe
+      KEY="$(cygpath -w "$KEY")"
+      KNOWN_HOSTS="$(cygpath -w "$KNOWN_HOSTS")"
+    fi
+    ;;
+esac
+
+exec "$SSH_BIN" \
   -i "$KEY" \
   -p "$PORT" \
   -o IdentitiesOnly=yes \
