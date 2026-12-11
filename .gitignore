@@ -1,0 +1,14 @@
+# Private keys must never be committed.
+freebuff_agent_ed25519
+*.key
+*.pem
+*.ppk
+id_*
+
+# Real host values stay on each machine.
+hosts.conf
+
+# Local notes and OS files.
+*.local
+.DS_Store
+Thumbs.db

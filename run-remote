@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# run-remote - run one command on a machine from hosts.conf, with the agent key.
+#
+#   ./run-remote <alias> "<command>"
+#   ./run-remote localhost "sudo systemctl restart nginx"
+#
+# Options are fixed on purpose, so a chat never has to rebuild the ssh line:
+#   key only, no password prompt, no agent key mix-up, 10 second connect limit.
+
+set -euo pipefail
+
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+KEY="${FREE_BUFF_KEY:-$HOME/.ssh/freebuff_agent_ed25519}"
+HOSTS_FILE="${FREE_BUFF_HOSTS:-$SELF_DIR/hosts.conf}"
+KNOWN_HOSTS="${FREE_BUFF_KNOWN_HOSTS:-$HOME/.ssh/freebuff_known_hosts}"
+CONNECT_TIMEOUT="${FREE_BUFF_CONNECT_TIMEOUT:-10}"
+
+die() { printf 'run-remote: %s\n' "$*" >&2; exit 2; }
+
+usage() {
+  cat >&2 <<'EOF'
+usage: run-remote <host-alias> "<command>"
+
+  Runs one command over SSH on the machine named in hosts.conf.
+
+  examples:
+    ./run-remote localhost "whoami"
+    ./run-remote localhost "sudo apt-get update"
+    ./run-remote workstation "systemctl status nginx"
+EOF
+}
+
+[ $# -ge 2 ] || { usage; die "missing arguments"; }
+
+ALIAS="$1"
+shift
+CMD="$*"
+
+[ -n "$ALIAS" ] || die "the host alias is empty"
+[ -n "$CMD" ] || die "the command is empty"
+
+if [ ! -f "$KEY" ]; then
+  die "private key not found: $KEY
+Run ./key-setup.sh in this folder to create it."
+fi
+case "$(uname -s)" in
+  Linux|Darwin) ;;
+  *) [ "$(wc -c < "$KEY")" -gt 100 ] || die "private key looks empty: $KEY" ;;
+esac
+
+if [ ! -f "$HOSTS_FILE" ]; then
+  die "no hosts file at: $HOSTS_FILE
+Copy hosts.example to hosts.conf and fill in your machines:
+  cp hosts.example hosts.conf"
+fi
+
+TARGET="$(
+  awk -v a="$ALIAS" '
+    {
+      line = $0
+      sub(/#.*/, "", line)
+      gsub(/[ \t\r]/, "", line)
+      if (line == "") next
+      eq = index(line, "=")
+      if (eq == 0) next
+      key = substr(line, 1, eq - 1)
+      val = substr(line, eq + 1)
+      if (key == a && val != "") { print val; found = 1; exit }
+    }
+    END { if (!found) exit 1 }
+  ' "$HOSTS_FILE"
+)" || {
+  known="$(awk -F= '/^[ \t]*[A-Za-z0-9_.@-]+[ \t]*=/ && $1 !~ /^[ \t]*#/ {gsub(/[ \t]/,"",$1); printf "%s ", $1}' "$HOSTS_FILE")"
+  die "host alias '$ALIAS' is not in $HOSTS_FILE
+Known aliases: ${known:-none}
+Add a line like:  $ALIAS = user@host:port"
+}
+
+case "$TARGET" in
+  *@*) ;;
+  *) die "bad entry for '$ALIAS': '$TARGET'. Use user@host:port" ;;
+esac
+
+PORT=22
+HOSTPART="${TARGET##*@}"
+case "$HOSTPART" in
+  *:*) PORT="${HOSTPART##*:}"; TARGET="${TARGET%:*}" ;;
+esac
+case "$PORT" in
+  ''|*[!0-9]*) die "bad port in the entry for '$ALIAS': '$PORT'" ;;
+esac
+
+mkdir -p "$(dirname "$KNOWN_HOSTS")"
+chmod 700 "$(dirname "$KNOWN_HOSTS")" 2>/dev/null || true
+
+exec ssh \
+  -i "$KEY" \
+  -p "$PORT" \
+  -o IdentitiesOnly=yes \
+  -o BatchMode=yes \
+  -o StrictHostKeyChecking=accept-new \
+  -o UserKnownHostsFile="$KNOWN_HOSTS" \
+  -o ConnectTimeout="$CONNECT_TIMEOUT" \
+  -o ServerAliveInterval=30 \
+  -o LogLevel=ERROR \
+  "$TARGET" -- "$CMD"

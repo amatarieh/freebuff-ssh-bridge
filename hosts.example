@@ -1,0 +1,24 @@
+# hosts.example - copy this file to hosts.conf and fill in your machines.
+#
+#   cp hosts.example hosts.conf
+#
+# hosts.conf is ignored by git. Keep real host names, users and ports there,
+# never in this file.
+#
+# Format, one machine per line:
+#
+#   alias = user@host:port
+#
+# alias  a short name you type on the command line
+# user   the account on that machine
+# host   IP address or DNS name
+# port   the SSH port (22 unless you changed it)
+#
+# Lines that start with # are comments.
+
+# The machine you run the agent on. This is the normal case.
+localhost = me@127.0.0.1:22
+
+# Other machines on your network.
+# workstation = me@192.168.1.20:22
+# laptop      = me@192.168.1.31:2222
