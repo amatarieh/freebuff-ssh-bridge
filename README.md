@@ -84,6 +84,14 @@ On Windows the remote shell is PowerShell 5.1, so use `;` instead of `&&`. Quote
 
 The private key is equivalent to your password for that machine. Keep it private (mode 600, Windows ACL restricted to your account), never commit or share it, and keep the SSH port on the local network. Remove the key line, firewall rule and sudo file when the bridge is no longer needed. Use `-Port 2222` on Windows to reduce scanning noise. Root password login is never enabled.
 
+## Undo
+
+Windows, in an Administrator PowerShell: remove the `freebuff-agent` line from `%ProgramData%\ssh\administrators_authorized_keys` (or `%USERPROFILE%\.ssh\authorized_keys` for a standard account); restore `%ProgramData%\ssh\sshd_config.freebuff-backup` to `sshd_config` and restart `sshd`; remove the `DefaultShell` property at `HKLM:\SOFTWARE\OpenSSH`; run `Remove-NetFirewallRule -Name 'Freebuff-SSH'`; optionally stop/disable `sshd` and remove the `OpenSSH.Server~~~~0.0.1.0` capability; delete the `freebuff_agent_ed25519` key files from `~/.ssh`.
+
+Linux, as root: remove the `freebuff-agent` line from `~/.ssh/authorized_keys`; remove `/etc/sudoers.d/freebuff-agent`; remove `/etc/ssh/sshd_config.d/99-freebuff-key-only.conf` and restart `sshd`; restore `/etc/ssh/sshd_config.freebuff-backup`; optionally disable and remove the SSH server package.
+
+A stopped `sshd` with no firewall rule is the safest state when the bridge is not needed.
+
 ## License
 
 MIT. See `LICENSE`.
